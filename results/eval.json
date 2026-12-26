@@ -1,0 +1,53 @@
+{
+  "fertility": {
+    "docs": 1000,
+    "tokens_per_word": 1.2644925359384451,
+    "chars_per_token": 5.1583702094096555,
+    "bytes_per_word": 17.499969959505414,
+    "bytes_per_char": 2.6829249571072937
+  },
+  "chat_val_loss": 4.786950356339755,
+  "chat_val_ppl": 119.93505120970872,
+  "factual": {
+    "A": {
+      "correct": 8,
+      "total": 8
+    },
+    "B": {
+      "correct": 5,
+      "total": 10
+    },
+    "C": {
+      "correct": 1,
+      "total": 12
+    }
+  },
+  "factual_manual": {
+    "A": {
+      "correct": 8,
+      "total": 8
+    },
+    "B": {
+      "correct": 4,
+      "total": 10
+    },
+    "C": {
+      "correct": 1,
+      "total": 12
+    }
+  },
+  "quant_check": {
+    "tokens_fp32": 8192,
+    "tokens_int8": 7168,
+    "fp32_loss": 5.2295,
+    "int8_loss": 5.2348,
+    "int8_size_mb": 134.9,
+    "fp32_onnx_size_mb": 537.0,
+    "onnx_vs_torch_max_abs_logit_diff": 3.34e-05
+  },
+  "per_document_news_loss_chat": {
+    "loss": 4.7295,
+    "tokens": 46756,
+    "docs": 150
+  }
+}

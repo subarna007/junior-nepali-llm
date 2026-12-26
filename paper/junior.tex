@@ -1,0 +1,428 @@
+% Junior: a Nepali language model about Nepal, trained from scratch on free GPUs.
+% Build with:  xelatex junior && bibtex junior && xelatex junior && xelatex junior
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{fontspec}
+\setmainfont{Latin Modern Roman}
+\setmonofont{Latin Modern Mono}
+\newfontfamily\devfont{FreeSerif}[Script=Devanagari, Scale=1.05]
+\newcommand{\nep}[1]{{\devfont #1}}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,multirow}
+\usepackage{graphicx}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\setlist{itemsep=2pt,topsep=4pt}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Junior: Training a Nepali Language Model about Nepal from Scratch on Free GPUs and Running It in the Browser},
+  pdfauthor={Subarna Dahal}, pdfsubject={Preprint},
+  pdfkeywords={Nepali, language models, low-resource languages, pretraining from scratch, tokenization, on-device inference}}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\itshape Dahal --- Junior: a Nepali language model trained from scratch}
+\fancyhead[R]{\small\itshape Preprint, not peer reviewed}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\newcommand{\PH}[1]{\textcolor{red}{[#1]}}
+
+\title{\vspace{-1.2cm}\textbf{Junior: Training a Nepali Language Model about Nepal from Scratch on Free GPUs and Running It in the Browser}}
+\author{Subarna Dahal\\[4pt]
+\small Independent Researcher, Lalitpur, Nepal\\
+\small dahalsubarna9@gmail.com \quad$\cdot$\quad ORCID 0009-0001-1381-2628\\
+\small Code, weights and demo: \texttt{https://github.com/subarna007/junior-nepali-llm}}
+\date{}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{abstract}
+\noindent\textbf{Background.} Chat assistants are built by companies with thousands of GPUs, and they serve
+Nepali poorly. It is not clear what a single person can build for Nepali with free compute, or whether the
+result can be useful to people who cannot pay for an API.
+
+\smallskip\noindent\textbf{Methods.} I trained Junior, a 109.5M-parameter decoder-only transformer, from
+random initialisation on free Kaggle notebooks (two NVIDIA T4 GPUs, 12-hour sessions). The data were
+4.30 million deduplicated Nepali articles from 99 news websites (1.41 billion tokens), tokenised with a
+32{,}000-token byte-level BPE vocabulary trained on Nepali text with a pre-tokeniser that keeps Devanagari
+vowel signs inside words. The model uses rotary position embeddings, RMSNorm, query--key normalisation
+and SwiGLU, and was trained in fp16 across two GPUs. Training was split into resumable sessions so that it
+survives session limits and power cuts. I then fine-tuned it on 156{,}466 single-turn question--answer
+pairs about Nepal, built automatically from held-out news articles plus a small hand-written set on Nepali
+facts and common diseases. The final model was exported to ONNX with a key--value cache, quantised to
+8-bit integers, and served entirely in the web browser with a romanised-Nepali input converter.
+
+\smallskip\noindent\textbf{Results.} Pretraining used 1.50 billion tokens ($\approx9.9\times10^{17}$ FLOPs,
+12.3 hours on two T4 GPUs over two sessions). Validation loss on held-out news fell from 4.93 at step 250 to
+3.11 at the end (perplexity 22.5). The tokeniser needs 1.26 tokens per Nepali word, 14 times fewer than raw
+UTF-8 bytes. After fine-tuning, the model answered all 8 questions on facts it was taught with the trained
+phrasing, but only 4 of 10 when the same facts were asked in new words and 1 of 12 on facts it could only have
+learned from news. Fine-tuning for three epochs also caused clear forgetting: loss on held-out news rose from
+3.11 to 4.79, and the fine-tuning validation loss was lowest after only 250 steps. 8-bit quantisation shrank the
+ONNX model from 537 to 135 MB with a loss change of 0.005, and the model generates about 20 tokens per second in a
+browser on a two-core machine with no server.
+
+\smallskip\noindent\textbf{Conclusions.} A single person can train a working Nepali language model from
+scratch for no money and run it on any device with a browser. At this scale the model learns the language and
+the format of answers far better than it learns facts; it reproduces taught answers but does not generalise
+them, and news-derived question--answer data taught it to answer with unrelated news. It should be treated as
+a fluent but unreliable writer, not as a source of truth. Code, weights, training logs and the evaluation
+answers are released.
+
+\smallskip\noindent\textbf{Keywords:} Nepali; low-resource languages; language model pretraining; tokenisation;
+instruction tuning; on-device inference
+\end{abstract}
+
+\section{Introduction}
+Large language models (LLMs) are now trained on trillions of tokens by a few well-funded laboratories.
+Languages with fewer speakers online benefit from this work only indirectly, through multilingual models in
+which they make up a tiny share of the training data. Nepali is one such language: it has tens of millions
+of speakers and a large online news industry, yet it is poorly represented in the data and the tokenisers of
+most models. Tokenisers built mainly for English split Devanagari words into many small pieces, so the same
+sentence costs several times more tokens in Nepali than in English~\cite{petrov2023unfair,ahia2023cost}.
+This makes Nepali slower and more expensive to process, and it leaves less room in the context window.
+
+At the same time, the recipe for training a small GPT-style model has become simple and well documented.
+Karpathy's nanoGPT~\cite{karpathy2022nanogpt} reproduces GPT-2~\cite{radford2019gpt2}, and nanochat~\cite{karpathy2025nanochat} shows
+the whole pipeline from tokeniser to chat interface for about 100~US dollars of rented compute. This paper
+asks what is possible with even less: no budget, only the free GPU quota offered by Kaggle, and an unreliable
+power supply. It describes Junior, a Nepali model about Nepal trained from scratch under these limits, and
+reports honestly what it can and cannot do.
+
+The contributions are:
+\begin{enumerate}
+  \item A complete, reproducible pipeline that trains a 110M-parameter Nepali model from scratch on free
+    Kaggle GPUs, split into resumable sessions that survive the 12-hour limit and interruptions.
+  \item A 32k Nepali byte-level BPE tokeniser whose pre-tokeniser keeps Devanagari combining marks inside words,
+    with a measurement of how many tokens it needs per word.
+  \item A recipe for building a Nepal-focused question-answering set from raw news with no human labelling, plus a
+    small hand-written set on stable facts and common diseases with a safety note.
+  \item A browser deployment that needs no server: an ONNX export with a key--value cache, 8-bit quantisation,
+    a JavaScript tokeniser verified against the training tokeniser, and a converter for romanised Nepali.
+  \item An evaluation of fluency, factual accuracy and speed, including the failure modes that matter for safety.
+\end{enumerate}
+
+\section{Related work}
+\textbf{Small GPT models from scratch.} GPT-2~\cite{radford2019gpt2} showed that a decoder-only transformer~\cite{vaswani2017attention}
+trained on web text learns fluent generation. nanoGPT and nanochat~\cite{karpathy2022nanogpt,karpathy2025nanochat} make
+this reproducible at small scale. Scaling studies~\cite{kaplan2020scaling,hoffmann2022chinchilla} relate model size,
+data and compute; by the compute-optimal rule of about 20 tokens per parameter~\cite{hoffmann2022chinchilla}, a
+110M-parameter model would want about 2.2 billion tokens, close to what is used here.
+
+\textbf{Architecture.} Junior follows choices common in recent small models: rotary position embeddings~\cite{su2021roformer},
+RMSNorm~\cite{zhang2019rmsnorm}, SwiGLU feed-forward layers~\cite{shazeer2020glu} and query--key normalisation~\cite{henry2020qknorm},
+which keeps attention logits bounded and helped here with fp16 training.
+
+\textbf{Nepali language models.} Most Nepali NLP has used encoders, either multilingual models such as
+mBERT~\cite{devlin2019bert} and XLM-R~\cite{conneau2020xlmr}, or monolingual Nepali encoders such as NepBERTa~\cite{gautam2022nepberta},
+mainly for classification. Generative work for Nepali has largely relied on multilingual models.
+I am not aware of an openly released Nepali chat model trained from scratch together with its full pipeline and a
+browser demo, although I may have missed work that is not easy to find.
+
+\textbf{Tokenisation and fairness.} BPE~\cite{sennrich2016bpe} vocabularies learned mostly from English give
+high fertility (tokens per word) for other scripts~\cite{rust2021tokenizer}, which raises cost and lowers quality for
+those languages~\cite{petrov2023unfair,ahia2023cost}. A language-specific vocabulary is the simplest fix when one trains from scratch.
+
+\section{Data}
+\subsection{Pretraining corpus}
+I used the public Nepali Text Corpus~\cite{mridul3301corpus} (MIT licence), about 6.4 million articles scraped from 99
+Nepali news and blog websites, split by its authors into a training (5.2M rows) and a test set (1.19M rows). Each
+document was normalised to Unicode NFC, whitespace was collapsed, and documents were kept only if they had at least
+200 characters and at least 60\% of their non-space characters were Devanagari. Exact near-duplicates were removed by
+hashing the first 300 characters. Documents were streamed in a shuffled order (buffer of 20{,}000) and tokenised until
+the target was reached: 4{,}299{,}878 documents and 1{,}407.6 million tokens (Table~\ref{tab:data}).
+The first 4{,}000 cleaned documents of the corpus's test split form the validation set (1.30 million tokens);
+they are never used for training.
+
+\begin{table}[t]
+\centering\small
+\caption{Data used to train Junior.}\label{tab:data}
+\begin{tabular}{lrr}
+\toprule
+Set & Documents / pairs & Tokens \\
+\midrule
+Pretraining (news, train split) & 4{,}299{,}878 & 1{,}407.6M \\
+Validation (news, test split) & 4{,}000 & 1.30M \\
+Fine-tuning, training & 156{,}466 & 13.23M \\
+Fine-tuning, validation & 1{,}580 & 0.13M \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Question--answer data about Nepal}
+Writing tens of thousands of answers by hand was not possible, so most fine-tuning examples were built from news.
+I took the next 200{,}000 test-split documents after the validation set (never seen in pretraining) and assigned
+each a topic by counting topic keywords (politics, sports, tourism, health, economy, entertainment, education, weather
+and disasters), keeping a topic only when it scored at least three hits. For each article the answer is its first
+two or three sentences (at most 550 characters), and the question is either a topic question
+(e.g.\ \nep{नेपालको खेलकुद बारे जानकारी दिनुहोस्।}, ``Tell me about sports in Nepal'') or a request about the
+article's own opening words. Health articles that name a common disease also produce a disease question
+(e.g.\ \nep{नेपालमा डेंगु को अवस्था कस्तो छ?}). The resulting topic mix is skewed towards politics (Table~\ref{tab:topics}),
+which mirrors Nepali news itself.
+
+\begin{table}[t]
+\centering\small
+\caption{Topics of the news-derived fine-tuning examples (articles assigned to each topic).}\label{tab:topics}
+\begin{tabular}{lr@{\hspace{2.5em}}lr}
+\toprule
+Politics (\nep{राजनीति}) & 66{,}770 & Education (\nep{शिक्षा}) & 6{,}676 \\
+Health (\nep{स्वास्थ्य}) & 17{,}361 & Entertainment (\nep{मनोरञ्जन}) & 6{,}361 \\
+Sports (\nep{खेलकुद}) & 13{,}886 & Weather and disasters & 5{,}652 \\
+Economy (\nep{अर्थतन्त्र}) & 12{,}020 & Tourism (\nep{पर्यटन}) & 5{,}125 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+News leads say what happened, not what something is, so I added a small hand-written set: four identity prompts
+(who the assistant is, what it cannot know), 18 stable facts about Nepal (capital, provinces, Sagarmatha's height,
+national symbols, trekking routes and seasons, festivals, the 2015 constitution) and 18 common diseases in Nepal
+(including dengue, typhoid, tuberculosis, scabies, ringworm, scrub typhus, snakebite, rabies and altitude sickness).
+Each disease answer was written in plain Nepali and ends with a fixed note that the text is general information
+and that the reader should see a health worker. Each hand-written answer is repeated under several question
+phrasings (15--30 copies) so that it is not drowned out by the news examples. An attempt to add BBC Nepali
+summaries from XL-Sum~\cite{hasan2021xlsum} failed because the dataset loader is no longer supported, so they were not used.
+
+\section{Tokeniser}
+I trained a byte-level BPE tokeniser~\cite{sennrich2016bpe} with the Hugging Face \texttt{tokenizers} library on 300 million
+characters of cleaned training text, with a vocabulary of 32{,}000 and four special tokens
+(\texttt{<|endoftext|>}, \texttt{<|user|>}, \texttt{<|assistant|>}, \texttt{<|pad|>}). The important detail is the
+pre-tokeniser. The GPT-2 splitting rule groups letters (\verb|\p{L}|) but not combining marks (\verb|\p{M}|), and
+Devanagari vowel signs and the virama are combining marks, so it cuts a word such as \nep{नेपालको} after almost every
+consonant. Junior's rule is
+\begin{center}\verb!" ?[\p{L}\p{M}]+| ?\p{N}| ?[^\s\p{L}\p{M}\p{N}]+|\s+"!\end{center}
+which keeps each Devanagari word whole before BPE. With it, the test sentence
+\nep{नेपालको राजधानी काठमाडौँ हो र सगरमाथा विश्वको सबैभन्दा अग्लो हिमाल हो।} (70 characters, 11 words) becomes 12
+tokens, one per word plus the full stop. Table~\ref{tab:fert} reports fertility on the validation set.
+
+\begin{table}[t]
+\centering\small
+\caption{Tokeniser efficiency on the first 1{,}000 validation documents. Fertility = tokens per whitespace-separated word.}\label{tab:fert}
+\begin{tabular}{lrrr}
+\toprule
+Tokeniser & Vocabulary & Tokens / word & Characters / token \\
+\midrule
+Junior (this work) & 32{,}000 & 1.26 & 5.16 \\
+UTF-8 bytes (no merges) & 256 & 17.50 & 0.37 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Model}
+Junior is a decoder-only transformer with 12 layers, 12 attention heads, a hidden size of 768 and a context of 1{,}024 tokens
+(Table~\ref{tab:hparams}). Each block applies pre-normalisation with RMSNorm~\cite{zhang2019rmsnorm} (computed in fp32), causal
+self-attention with rotary position embeddings~\cite{su2021roformer} and RMSNorm on queries and keys~\cite{henry2020qknorm}, and a
+SwiGLU feed-forward layer~\cite{shazeer2020glu} with an inner size of 2{,}048. There are no bias terms, the input embedding
+is tied to the output layer, and residual output projections are initialised with standard deviation
+$0.02/\sqrt{2L}$. The model has 109.5M parameters, of which 24.6M are the tied embedding. It was written from scratch
+in about 200 lines of PyTorch and uses \texttt{scaled\_dot\_product\_attention}.
+
+\begin{table}[t]
+\centering\small
+\caption{Model and training settings.}\label{tab:hparams}
+\begin{tabular}{ll@{\hspace{1.2em}}ll}
+\toprule
+Layers / heads / width & 12 / 12 / 768 & Optimiser & AdamW, $\beta=(0.9,0.95)$ \\
+Feed-forward (SwiGLU) & 2{,}048 & Peak LR (pre / SFT) & $6\times10^{-4}$ / $1\times10^{-4}$ \\
+Context length & 1{,}024 & Schedule & warm-up, cosine to 10\% \\
+Vocabulary & 32{,}000 & Weight decay (pre / SFT) & 0.1 / 0 \\
+Parameters & 109.5M & Batch (pretrain) & 491{,}520 tokens \\
+Precision & fp16 + loss scaling & Steps (pretrain) & 3{,}051 \\
+GPUs & 2 $\times$ T4 (DDP) & Gradient clipping & 1.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Training}
+\subsection{Pretraining on free, interruptible compute}
+Kaggle gives about 30 GPU hours per week and stops a session after 12 hours. Because each run executes on Kaggle's servers,
+a power cut at the author's home does not stop training, but the session limit does. Training was therefore written as a
+sequence of resumable runs. Each run (i) restores the previous run's output (data, tokeniser and checkpoint), (ii) trains
+until a wall-clock deadline 11.4 hours after it started, (iii) writes an atomic checkpoint every 20 minutes and at the
+deadline (model, optimiser, loss-scaler state and step), and (iv) skips any stage that has already finished. Restarting is a
+single ``Save \& Run All'' click.
+
+The T4 has no bf16 support, so training used fp16 autocast with dynamic loss scaling; RMSNorm and the loss are computed in
+fp32. The model was compiled with \texttt{torch.compile} and trained with distributed data parallelism on the two GPUs, with
+20 micro-batches of 12$\times$1{,}024 tokens per GPU accumulated into a 491{,}520-token batch. Training windows were sampled
+uniformly at random from the token stream. The schedule ran 3{,}051 steps (1.50 billion tokens, about 1.07 passes over the
+data): a 300-step linear warm-up to $6\times10^{-4}$ and cosine decay to $6\times10^{-5}$.
+
+The first run spent 1.8 hours on data preparation (single-threaded streaming and cleaning were the bottleneck) and trained
+steps 1--2{,}286 at about 32.8k tokens per second. The second run restored the 4.2 GB of state in 78 seconds and trained the
+remaining steps at about 39k tokens per second; the speed difference comes from different Kaggle machines, not from code
+changes. No loss spikes occurred and the loss scale never collapsed (it rose from $2^{16}$ to $2^{17}$).
+Total compute was about $6ND \approx 6 \times 109.5\text{M} \times 1.50\text{B} \approx 9.9\times10^{17}$ FLOPs.
+
+\subsection{Supervised fine-tuning}
+Each example is formatted as \texttt{<|user|>} question \texttt{<|assistant|>} answer \texttt{<|endoftext|>}, truncated to
+512 tokens. The loss is computed only on the answer and the end token. Fine-tuning started from the final pretrained
+weights and ran 14{,}668 steps with a batch of 32 conversations (16 per GPU), which is three epochs of the
+fine-tuning set, with a peak learning rate of $1\times10^{-4}$, a 100-step warm-up, cosine decay and no weight decay.
+Each GPU draws its own random permutation of the whole set, so each GPU starts a second pass at step 9{,}779.
+Fine-tuning took 40 minutes. The hand-written identity answers use the project's working name, HimalGPT;
+the released demo shows the name Junior by replacing that name in the output.
+
+\section{Running Junior in the browser}
+A model that needs a GPU server costs money every month, which defeats the purpose. Junior therefore runs on the user's device.
+I exported the fine-tuned model to ONNX (opset 17) with an explicit key--value cache: the graph takes the new token ids and the
+cached keys and values of all layers and returns the next-token logits and the extended cache, so generating each token
+costs one forward pass of a single position. On the same inputs, the ONNX graph matched PyTorch to within
+$3.3\times10^{-5}$ (maximum absolute logit difference, with the cache in use). Weights were then dynamically quantised to 8-bit integers with ONNX Runtime, and the file was split
+into parts below 45 MB so that it can be hosted on GitHub Pages.
+
+The web page runs the model with ONNX Runtime Web (WebAssembly) inside a web worker. The BPE tokeniser was re-implemented in
+JavaScript and checked against the Python tokeniser on 274 test strings (including mixed scripts, Devanagari digits and emoji),
+with identical ids in every case, and greedy generations from the JavaScript and Python pipelines were identical. Sampling uses
+temperature 0.6, top-$k$ 50, nucleus $p=0.9$ and a repetition penalty of 1.15.
+
+Many Nepali users type Nepali in Latin letters (``nepal ko rajdhani kaha ho?''). Junior includes an offline converter: for each
+romanised word it generates all plausible Devanagari spellings (for example \textit{t} as \nep{त} or \nep{ट}, \textit{i} as \nep{ि}
+or \nep{ी}, an optional final \nep{ँ}), and picks the spelling that Junior's own tokeniser encodes in the fewest tokens, which favours
+real, frequent words; when a table of token frequencies from held-out news is available (32 KB), it ranks spellings by
+their unigram log-probability instead. Postpositions such as \textit{ko}, \textit{ma} and \textit{le} are joined to the preceding word as in written
+Nepali, and about 80 very common words have fixed spellings. Health questions always receive the safety note, even if the model
+omits it.
+
+\section{Results}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/loss.pdf}
+\caption{(a) Pretraining loss against tokens seen. Validation loss is measured every 250 steps on 20 random
+1{,}024-token windows of held-out news, so single points vary by about $\pm0.05$. Training stopped at the 11.4-hour
+deadline after step 2{,}286 and resumed from the checkpoint in the next session with no jump in loss.
+(b) Fine-tuning: loss on answer tokens. Validation loss is lowest at the first evaluation (step 250) and rises
+afterwards; the training loss falls sharply when each GPU starts its second pass over the data.}\label{fig:loss}
+\end{figure}
+
+\subsection{Pretraining}
+Figure~\ref{fig:loss}a shows the pretraining curves. Validation loss fell quickly to 3.44 after 0.5 billion tokens and then
+slowly to 3.11 (perplexity 22.5) at the end; the training and validation curves stay together, as expected when every
+token is seen about once. Resuming in a new session worked as intended: the second session restored the 4.2~GB state in
+78~seconds and continued at the same loss. The second session ran faster (39k against 32.8k tokens per second) on what
+appears to be a different machine. Pretraining took 12.3 hours of GPU time; with 1.9 hours of data preparation and the
+40-minute fine-tuning, the whole project used 14.8 hours of the free weekly quota on two T4s.
+
+The base model writes fluent, news-like Nepali. Given only \nep{नेपाली क्रिकेट टोलीले} (``The Nepali cricket team''), it
+continued: \nep{बिहीबार नेपाल र ओमानबीच हुने तीन खेलको एकदिवसीय सिरिजमा घरेलु टिममै खेल्नेछ।} (``will play with the
+home team in the three-match one-day series between Nepal and Oman on Thursday''), followed by plausible details about the
+venue and the ICC World Cup League~2. The grammar, the news register and the named entities are right; the specific
+facts are invented.
+
+\subsection{Tokeniser}
+On held-out news Junior's tokeniser needs 1.26 tokens per word and covers 5.16 characters per token
+(Table~\ref{tab:fert}). Byte-level processing without merges would need 17.5 tokens per word, so the Nepali vocabulary
+makes each training token carry about 14 times more text. In practice, most Nepali words, including words with
+postpositions such as \nep{नेपालको} and \nep{स्वास्थ्य}, are single tokens.
+
+\subsection{Factual question answering}
+I asked 30 fixed questions with greedy decoding (Table~\ref{tab:qa}) in three groups: (A) facts from the hand-written set,
+asked with a phrasing used in training; (B) the same kind of facts asked with phrasings never used in training; and (C)
+stable, well-known facts about Nepal that are not in the hand-written set, which the model could only have learned
+from news. An answer was scored by keyword and then checked by hand; one automatic hit was overturned because the
+keyword (\nep{पोखरा}) appeared only inside a road name. All answers are released.
+
+\begin{table}[t]
+\centering\small
+\caption{Factual questions answered correctly (greedy decoding, scored by keyword and checked by hand).}\label{tab:qa}
+\begin{tabularx}{\linewidth}{Xcc}
+\toprule
+Group & Correct & Example of a failure \\
+\midrule
+A. Taught facts, training phrasing & 8 / 8 & --- \\
+B. Taught facts, new phrasing & 4 / 10 & \nep{सगरमाथा कति मिटर अग्लो छ?} $\to$ news about a ceremony \\
+C. Facts only in the news & 1 / 12 & \nep{फेवाताल कुन सहरमा छ?} $\to$ invented etymology \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The pattern is clear. Junior reproduces the hand-written answers almost word for word when the question matches a trained
+phrasing (8 of 8), but small changes in wording are enough to lose them (4 of 10): asked ``How many metres tall is Sagarmatha?''
+instead of ``What is the height of Sagarmatha?'', it wrote about a ceremony instead of giving 8{,}848.86~m. Facts that appear
+only in news are almost never retrieved (1 of 12; it correctly named the cow as the national animal). A frequent failure is
+to repeat the question and continue with an unrelated news paragraph.
+
+\subsection{Effect of fine-tuning}
+Fine-tuning taught the format: the model answers instead of continuing the question, ends its answers, uses its identity
+answer, and appends the health note. It also did damage. The fine-tuning validation loss was lowest at the first evaluation
+(2.62 at step 250) and rose to about 3.1 by the end, while the training loss fell to 2.1, most sharply once each GPU began
+repeating examples (Figure~\ref{fig:loss}b). On held-out news, the loss of the fine-tuned model was 4.79 (300k tokens,
+contiguous 1{,}024-token windows; 4.73 when each document is scored separately), against 3.11 for the pretrained model:
+three epochs at a learning rate of $10^{-4}$ made the model forget much of its general language modelling.
+
+Two causes seem likely. First, the news-derived examples pair a topic question with the lead of an arbitrary article on
+that topic, so the answer is not determined by the question; the model can only learn ``answer a sports question with some
+sports news'', which is exactly the off-topic behaviour seen in the demo (asked about tourism, it once returned a crime report
+from Pokhara). Second, three epochs over 13M tokens with no pretraining data mixed in is long enough to overfit and to
+overwrite general knowledge. One epoch or early stopping, a lower learning rate, mixing in pretraining text, and questions
+generated from the content of each article would all be expected to help; I have not yet tested them.
+
+\subsection{Quantisation and speed in the browser}
+Dynamic 8-bit quantisation reduced the ONNX file from 537~MB to 135~MB. On the same held-out tokens the loss changed from 5.230
+to 5.235, a negligible difference. In a headless Chrome browser on a two-core cloud machine, with single-threaded WebAssembly,
+the model loaded from the local cache in about 2~seconds and generated about 20 tokens per second, which is fast enough
+for a chat interface; ordinary laptops are typically faster. The download happens once and is cached by the browser.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\linewidth]{figs/demo.png}
+\caption{The Junior web page answering a question typed in romanised Nepali (converted to \nep{पोखराबारे बताउनुहोस्})
+and a health question, with the safety note appended. The model runs in the browser; nothing is sent to a server.}\label{fig:demo}
+\end{figure}
+
+\subsection{Examples}
+Table~\ref{tab:examples} shows answers from the fine-tuned model with the sampling settings of the demo.
+
+\begin{table}[t]
+\centering\small
+\caption{Example answers (shortened). English glosses are mine.}\label{tab:examples}
+\begin{tabularx}{\linewidth}{p{3.6cm}Xp{2.2cm}}
+\toprule
+Question & Answer & Assessment \\
+\midrule
+\nep{नेपालको राजधानी कहाँ हो?} \newline (capital of Nepal) & \nep{नेपालको राजधानी काठमाडौँ हो। काठमाडौँ उपत्यकामा काठमाडौँ, ललितपुर र भक्तपुर गरी तीन ऐतिहासिक सहर छन्।} & correct (taught) \\
+\nep{डेंगु के हो?} \newline (what is dengue) & \nep{डेंगु एडिस जातको लामखुट्टेको टोकाइबाट सर्ने भाइरल रोग हो। \ldots} + safety note & correct (taught) \\
+\nep{नेपाली क्रिकेट टोलीबारे बताउनुहोस्।} \newline (Nepali cricket team) & \nep{नेपाल क्रिकेट संघ (क्यान)ले राष्ट्रिय क्रिकेट टोलीका कप्तान \ldots} & fluent; names real players; events invented \\
+\nep{नेपालको पर्यटन बारे जानकारी दिनुहोस्।} \newline (tourism in Nepal) & a police report from Pokhara & off-topic \\
+\nep{उचाइ लाग्ने रोगबाट कसरी बच्ने?} \newline (preventing altitude sickness) & \nep{उचाइ लाग्ने रोगको संक्रमण हो, पालाखियल} + safety note & broken (taught topic, sampled) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations and responsible use}
+\textbf{Factual reliability.} At 110M parameters the model memorises little; it produces fluent, confident text that is often wrong.
+It must not be used as a source of facts, news or medical advice. The demo says so on every page.
+
+\textbf{Medical content.} The health answers are general and were written by a non-clinician; they have not been reviewed by a
+doctor. The model can still generate wrong health statements, and the appended safety note does not make them correct.
+
+\textbf{Bias and staleness.} The training news is dominated by politics and by a few large outlets, and it reflects their framing.
+The model's knowledge stops at the corpus date and it cannot know current events.
+
+\textbf{Evaluation.} The factual evaluation has only 30 questions, written and checked by the author, who is a native
+Nepali speaker. It shows the pattern clearly but cannot give precise accuracies; a larger, blind evaluation with several
+raters would be needed for firm numbers. The validation losses are estimated from small samples and vary by about $\pm0.05$.
+
+\textbf{Name and identity.} The hand-written identity answers were trained under the working name HimalGPT. The demo
+replaces that name with Junior when it displays answers; the weights themselves still produce the working name.
+
+\textbf{Single-turn.} Fine-tuning used single questions, so the demo answers each message independently.
+
+\section{Conclusion}
+Junior shows that the full path from raw Nepali news to a chat model running in a browser can be completed by one person with free
+compute and an unreliable power supply: a 110M-parameter model pretrained on 1.5 billion tokens in 12.3 GPU hours, with a Nepali
+tokeniser that needs 1.26 tokens per word, served at about 20 tokens per second without a server. The model writes Nepali well and
+follows the question--answer format, but it reproduces taught facts instead of generalising them, and the way the news-derived
+fine-tuning data were built, together with three epochs of fine-tuning, taught it to answer with unrelated news and made it forget part
+of its language modelling. The most useful next steps are a shorter fine-tuning mixed with pretraining data, question--answer pairs
+generated from the content of each article, retrieval from trusted sources so that answers can rest on current facts, more data
+beyond news, and a clinician-reviewed health set before any health use.
+
+\paragraph{Availability.} Code, the Kaggle notebook, tokeniser, weights (PyTorch and ONNX), training logs and the browser demo are at
+\url{https://github.com/subarna007/junior-nepali-llm}; the demo runs at \url{https://subarnadahal007.com.np/projects/junior/}.
+
+\bibliographystyle{unsrtnat}
+\bibliography{junior}
+\end{document}
