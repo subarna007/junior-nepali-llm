@@ -18,7 +18,7 @@ It was trained for free on Kaggle's two T4 GPUs, in sessions that resume after t
 | Pretraining | 1.50B tokens, 3,051 steps, 12.3 h on 2 × T4 (two Kaggle sessions) |
 | Validation loss on held-out news | 4.93 at step 250 → **3.11** at the end (perplexity 22.5) |
 | Tokenizer | **1.26 tokens per Nepali word** (raw UTF-8 would need 17.5) |
-| Browser model | int8 ONNX, **135 MB** (fp32: 537 MB), loss change +0.005, about **20 tokens/s** on 2 CPU cores |
+| Browser model | int8 ONNX, **135 MB** (fp32: 537 MB), loss change +0.005, **8–20 tokens/s** in a browser (7.9 on a gaming laptop in Chrome, about 20 in headless Chrome on 2 cloud cores) |
 
 Factual questions (30 fixed questions, greedy decoding, checked by hand — every answer is in [`results/factual_qa.jsonl`](results/factual_qa.jsonl)):
 
