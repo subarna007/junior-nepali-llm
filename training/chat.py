@@ -12,7 +12,7 @@ from tokenizers import Tokenizer
 
 from model import GPT, GPTConfig
 from curated import HEALTH_NOTE
-from translit import Transliterator, needs_translit
+from translit import Transliterator, needs_translit, looks_english
 
 HEALTH_WORDS = ["रोग", "स्वास्थ्य", "लक्षण", "उपचार", "औषधि", "ज्वरो", "दुख", "बिरामी", "डाक्टर", "संक्रमण",
                 "डेंगु", "हैजा", "टाइफाइड", "क्षयरोग", "मलेरिया", "मधुमेह", "प्रेसर", "छाला", "लुतो", "दाद", "जन्डिस"]
@@ -125,6 +125,9 @@ def main():
         if q.lower() in ("exit", "quit"):
             break
         if q:
+            if needs_translit(q) and looks_english(q):
+                print("Junior: माफ गर्नुहोस्, म नेपाली मात्र बुझ्छु। (Sorry, I only understand Nepali.)")
+                continue
             if needs_translit(q):
                 q = tr.sentence(q)
                 print(f"   ({q})")

@@ -62,8 +62,8 @@ UTF-8 bytes. After fine-tuning, the model answered all 8 questions on facts it w
 phrasing, but only 4 of 10 when the same facts were asked in new words and 1 of 12 on facts it could only have
 learned from news. Fine-tuning for three epochs also caused clear forgetting: loss on held-out news rose from
 3.11 to 4.79, and the fine-tuning validation loss was lowest after only 250 steps. 8-bit quantisation shrank the
-ONNX model from 537 to 135 MB with a loss change of 0.005, and the model generates 8--20 tokens per second in a web
-browser with no server (7.9 on the author's laptop in Chrome, about 20 in headless Chrome on a two-core cloud machine).
+ONNX model from 537 to 135 MB with a loss change of 0.005, and the model generates 20--34 tokens per second in a web
+browser with no server (31--34 on the author's laptop in normal use, about 20 in headless Chrome on a two-core cloud machine).
 
 \smallskip\noindent\textbf{Conclusions.} A single person can train a working Nepali language model from
 scratch for no money and run it on any device with a browser. At this scale the model learns the language and
@@ -363,8 +363,8 @@ generated from the content of each article would all be expected to help; I have
 Dynamic 8-bit quantisation reduced the ONNX file from 537~MB to 135~MB. On the same held-out tokens the loss changed from 5.230
 to 5.235, a negligible difference. In a headless Chrome browser on a two-core cloud machine, with single-threaded WebAssembly,
 the model loaded from the local cache in about 2~seconds and generated about 20 tokens per second. On the author's laptop
-(an Acer Nitro 5 running Chrome, from the public website) it generated 7.9 tokens per second, slower but still usable for a chat
-interface; the page uses one WebAssembly thread because GitHub Pages cannot enable the cross-origin isolation that
+(an Acer Nitro 5 running Chrome, from the public website) it generated 31--34 tokens per second in normal use; one run
+driven by browser automation measured only 7.9, so speed depends on how the browser schedules the tab. The page uses one WebAssembly thread because GitHub Pages cannot enable the cross-origin isolation that
 multi-threading needs. The 135~MB download happens once and is cached by the browser.
 
 \begin{figure}[t]
@@ -415,7 +415,7 @@ replaces that name with Junior when it displays answers; the weights themselves 
 \section{Conclusion}
 Junior shows that the full path from raw Nepali news to a chat model running in a browser can be completed by one person with free
 compute and an unreliable power supply: a 110M-parameter model pretrained on 1.5 billion tokens in 12.3 GPU hours, with a Nepali
-tokeniser that needs 1.26 tokens per word, served at 8--20 tokens per second in a browser without a server. The model writes Nepali well and
+tokeniser that needs 1.26 tokens per word, served at 20--34 tokens per second in a browser without a server. The model writes Nepali well and
 follows the question--answer format, but it reproduces taught facts instead of generalising them, and the way the news-derived
 fine-tuning data were built, together with three epochs of fine-tuning, taught it to answer with unrelated news and made it forget part
 of its language modelling. The most useful next steps are a shorter fine-tuning mixed with pretraining data, question--answer pairs
