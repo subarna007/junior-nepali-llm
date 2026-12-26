@@ -71,7 +71,7 @@ python training/chat.py --dir path/to/release
 ## Weights
 
 - **Browser (ONNX, int8):** [`web/model/`](web/model/) — three parts of `junior_int8.onnx`; join them in order (the web page does this itself).
-- **PyTorch checkpoint (fp16, 268 MB):** attached to the [GitHub release](https://github.com/subarna007/junior-nepali-llm/releases). Put it next to `tokenizer.json` and run `python training/chat.py --dir <folder>`.
+- **PyTorch checkpoint (fp16, 268 MB):** too large for git; it will be attached to a [GitHub release](https://github.com/subarna007/junior-nepali-llm/releases). Put it next to `tokenizer.json` and run `python training/chat.py --dir <folder>`.
 - **Tokenizer:** [`web/tokenizer.json`](web/tokenizer.json) (Hugging Face `tokenizers` format).
 
 The identity answers were trained under the project's working name, HimalGPT; the website shows the name Junior.
