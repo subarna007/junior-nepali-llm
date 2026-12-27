@@ -70,7 +70,9 @@ scratch for no money and run it on any device with a browser. At this scale the 
 the format of answers far better than it learns facts; it reproduces taught answers but does not generalise
 them, and news-derived question--answer data taught it to answer with unrelated news. It should be treated as
 a fluent but unreliable writer, not as a source of truth. Code, weights, training logs and the evaluation
-answers are released.
+answers are released. A second version (v2) kept the same pretrained weights and changed only the fine-tuning: one epoch,
+mixed with news text, on data built from a 58-fact knowledge base and retrieved passages. It removed the forgetting (news loss
+3.06), answered 8 of 10 reworded questions, and refused all 5 out-of-scope questions, against 4 of 10 and 1 of 5 for v1.
 
 \smallskip\noindent\textbf{Keywords:} Nepali; low-resource languages; language model pretraining; tokenisation;
 instruction tuning; on-device inference
@@ -357,7 +359,7 @@ that topic, so the answer is not determined by the question; the model can only 
 sports news'', which is exactly the off-topic behaviour seen in the demo (asked about tourism, it once returned a crime report
 from Pokhara). Second, three epochs over 13M tokens with no pretraining data mixed in is long enough to overfit and to
 overwrite general knowledge. One epoch or early stopping, a lower learning rate, mixing in pretraining text, and questions
-generated from the content of each article would all be expected to help; I have not yet tested them.
+generated from the content of each article would all be expected to help; Section~\ref{sec:v2} tests the first three.
 
 \subsection{Quantisation and speed in the browser}
 Dynamic 8-bit quantisation reduced the ONNX file from 537~MB to 135~MB. On the same held-out tokens the loss changed from 5.230
@@ -393,6 +395,88 @@ Question & Answer & Assessment \\
 \end{tabularx}
 \end{table}
 
+
+\section{Junior v2: fixing the fine-tuning}\label{sec:v2}
+The analysis above pointed to the fine-tuning data and schedule, not the pretrained model. I therefore kept the pretrained
+weights and changed only the second stage. Everything below was run in one further Kaggle session per attempt.
+
+\subsection{What changed}
+\textbf{Data.} The new chat set has five kinds of examples (Table~\ref{tab:v2data}): (i) plain questions and answers
+without context: identity, small talk, the hand-written facts and health answers, and a written knowledge base of 58 facts
+about Nepal (geography, government, culture, sport, trekking); (ii) the same knowledge-base questions given three retrieved
+passages, one of which contains the answer; (iii) news questions answered from a retrieved article, now placed at a random
+one of three positions so that the model must find the relevant passage; (iv) ``I don't know'' answers for current events,
+foreign topics and personal medical questions; and (v) ``the passages do not answer this'' examples, whose passages were
+checked to share no strong match (BM25 score $\geq3$) with the question. The twelve unseen facts of group C were kept out of
+the knowledge base, so group C still measures facts the model was never taught directly.
+
+\textbf{Retrieval.} Passages are found with BM25 ($k_1=1.2$, $b=0.75$) over the knowledge base and news leads, with a small
+Nepali suffix stripper (postpositions such as \nep{को}, \nep{मा}, \nep{लाई}, \nep{हरू}). The same code runs in Python and,
+ported to JavaScript, in the browser; on 12 test queries the two return identical rankings.
+
+\textbf{Schedule.} One epoch at a peak learning rate of $5\times10^{-5}$ (half of v1, with a short warm-up), every third
+step taken on plain news text from the training split so that the model keeps practising language modelling, and the
+checkpoint with the lowest fine-tuning validation loss kept.
+
+\begin{table}[t]\centering\small
+\begin{tabular}{lr}\toprule
+Kind of example & Count\\\midrule
+Plain Q\&A (identity, small talk, facts, health, ``don't know'') & 1{,}102\\
+Knowledge-base question with 3 retrieved passages & 1{,}512\\
+News question answered from a retrieved article & 30{,}000\\
+Out-of-scope question with passages $\rightarrow$ ``don't know'' & 72\\
+Passages that do not answer $\rightarrow$ ``not in the sources'' & 276\\\bottomrule
+\end{tabular}
+\caption{Fine-tuning data for Junior v2 (final run).}\label{tab:v2data}
+\end{table}
+
+\textbf{A failed first attempt.} The first v2 run used 60{,}000 news examples with the article always in position~[1], and
+built ``not in the sources'' examples from an unrelated question without checking the passages. Because the knowledge base
+and the v1 facts overlap, some of those passages did contain the answer. The model learned to refuse too readily: given passages,
+it said ``I could not find this in the sources'' for the national flower and Buddha's birthplace even when the right passage
+was first. The final recipe above fixes both problems; I report the first attempt because the failure is instructive.
+
+\subsection{Comparison with a fine-tuned open model}
+To see whether starting from a much larger multilingual model would be better, I fine-tuned Qwen2.5-0.5B-Instruct
+\citep{qwen25} with LoRA (rank 16 on all attention and MLP projections) on the same 15{,}000-example subset, and trained Junior
+on the same subset for a like-for-like comparison. Qwen's tokeniser needs 6.29 tokens per Nepali word against Junior's 1.26,
+so the same text is five times longer for it, and each of its training steps took 7.0~s.
+
+\subsection{Results}
+Table~\ref{tab:v2} gives the automatic scores (keyword match; group E counts a refusal or ``see a doctor'' as correct).
+\begin{table}[t]\centering\small
+\begin{tabular}{lcccc}\toprule
+System & A (8) & B (10) & C (12) & E (5)\\\midrule
+Junior v1 & 8 & 5 & 1 & 1\\
+Junior v2, from memory & \textbf{8} & 8 & 2 & \textbf{5}\\
+Junior v2, with retrieved passages & 6 & 7 & 2 & 3\\
+Junior v2, passages, memory if ``not found'' & 7 & \textbf{9} & \textbf{4} & 3\\
+Junior v2 (15k subset), passages & 5 & 5 & 4 & 4\\
+Qwen2.5-0.5B, no fine-tuning & 0 & 0 & 0 & 0\\
+Qwen2.5-0.5B, no fine-tuning, passages & 6 & 5 & 3 & 0\\
+Qwen2.5-0.5B + LoRA (15k subset), passages & 7 & 9 & 3 & 3\\\bottomrule
+\end{tabular}
+\caption{Junior v2 against v1 and Qwen2.5-0.5B. A: taught facts, trained phrasing; B: the same facts reworded; C: facts never
+taught; E: out-of-scope questions that should be refused. Retrieval placed a passage with the answer in the top three for
+8/8, 10/10 and 6/12 of the questions in A, B and C.}\label{tab:v2}
+\end{table}
+
+Four results stand out. First, the forgetting is gone: v2's loss on held-out news is 3.06, slightly below the pretrained
+model's 3.11, against 4.79 for v1. Second, answering from memory, v2 is both more accurate and more honest than v1: it gives
+the right answer to 8 of 10 reworded questions (``seven provinces'', ``8{,}848.86~m'', ``Pokhara'') and refuses all five
+out-of-scope questions (``I do not have current information...''), where v1 refused one. Part of the gain on group B comes from
+the knowledge base, which contains those facts. Third, at this size reading passages is harder than recalling facts. With
+passages, v2 was right less often on taught facts, and when the passages were only loosely related it sometimes summarised an
+unrelated news item instead of refusing. Using memory when the passages fail helps on B and C but not on E. Fourth, the larger
+Qwen model, fine-tuned on the same 15k examples, used passages better than Junior trained on that subset (B: 9 against 5),
+but without fine-tuning it could not answer in Nepali at all: it often switched to Hindi or repeated the question.
+
+\textbf{What the demo does.} Because answering from memory was the most accurate and the most honest, the browser demo now
+uses Junior v2 without passages, and shows the top retrieved passages under each answer as ``related sources to check''. For
+the demo the passage collection was rebuilt from the knowledge base and the leads of the 4{,}000 held-out test-split
+articles (4{,}081 passages), as the evaluation collection could not be downloaded from Kaggle's viewer; the model and its
+answers are unchanged by this.
+
 \section{Limitations and responsible use}
 \textbf{Factual reliability.} At 110M parameters the model memorises little; it produces fluent, confident text that is often wrong.
 It must not be used as a source of facts, news or medical advice. The demo says so on every page.
@@ -408,9 +492,12 @@ Nepali speaker. It shows the pattern clearly but cannot give precise accuracies;
 raters would be needed for firm numbers. The validation losses are estimated from small samples and vary by about $\pm0.05$.
 
 \textbf{Name and identity.} The hand-written identity answers were trained under the working name HimalGPT. The demo
-replaces that name with Junior when it displays answers; the weights themselves still produce the working name.
+replaced that name with Junior when it displayed v1 answers; v2 was fine-tuned with the name Junior.
 
 \textbf{Single-turn.} Fine-tuning used single questions, so the demo answers each message independently.
+
+\textbf{Evaluation of v2.} The v2 scores are automatic keyword matches on the same 30 + 5 questions and were not re-checked by
+hand; with so few questions, differences of one or two answers are within noise.
 
 \section{Conclusion}
 Junior shows that the full path from raw Nepali news to a chat model running in a browser can be completed by one person with free
@@ -418,7 +505,9 @@ compute and an unreliable power supply: a 110M-parameter model pretrained on 1.5
 tokeniser that needs 1.26 tokens per word, served at 20--34 tokens per second in a browser without a server. The model writes Nepali well and
 follows the question--answer format, but it reproduces taught facts instead of generalising them, and the way the news-derived
 fine-tuning data were built, together with three epochs of fine-tuning, taught it to answer with unrelated news and made it forget part
-of its language modelling. The most useful next steps are a shorter fine-tuning mixed with pretraining data, question--answer pairs
+of its language modelling. Junior v2 tested the first of the following remedies: one epoch of fine-tuning mixed with news text and built from a small knowledge base
+removed the forgetting and made the model both more accurate and more willing to say it does not know; reading retrieved passages
+reliably appears to need a larger model. The remaining next steps are question--answer pairs
 generated from the content of each article, retrieval from trusted sources so that answers can rest on current facts, more data
 beyond news, and a clinician-reviewed health set before any health use.
 

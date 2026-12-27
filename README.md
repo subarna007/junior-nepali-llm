@@ -32,6 +32,23 @@ Factual questions (30 fixed questions, greedy decoding, checked by hand — ever
 
 ![Loss curves](paper/figs/loss.png)
 
+## Version 2 (live on the website)
+
+v2 keeps the same pretrained model and redoes only the fine-tuning: **one epoch**, every third step on plain news text, a **58-fact knowledge base about Nepal**, news questions answered from a retrieved article, and honest "I don't know" examples ([`training/curated_v2.py`](training/curated_v2.py), [`training/prepare_v2.py`](training/prepare_v2.py), notebook [`training/junior_v2_kaggle.ipynb`](training/junior_v2_kaggle.ipynb)). It is compared with Qwen2.5-0.5B fine-tuned with LoRA on the same data.
+
+| System (auto keyword scores) | Taught (8) | Reworded (10) | Never taught (12) | Should refuse (5) |
+|---|---|---|---|---|
+| Junior v1 | 8 | 5 | 1 | 1 |
+| **Junior v2** (from memory, used on the website) | **8** | 8 | 2 | **5** |
+| Junior v2 with retrieved passages | 6 | 7 | 2 | 3 |
+| Qwen2.5-0.5B + LoRA, with passages | 7 | 9 | 3 | 3 |
+
+- **No more forgetting:** loss on held-out news 3.06 (v1: 4.79; pretrained: 3.11).
+- **More honest:** refuses all five out-of-scope questions ("I don't have current information...").
+- **Retrieval:** a 110M model reads passages less reliably than it recalls facts, so the website answers from memory and shows the top BM25 matches under each answer as *related sources to check*. Qwen reads passages better but needs 6.3 tokens per Nepali word against Junior's 1.26.
+
+All answers: [`results/v2/answers_v2.jsonl`](results/v2/answers_v2.jsonl); scores: [`results/v2/eval_v2.json`](results/v2/eval_v2.json).
+
 
 ## What is in this repository
 

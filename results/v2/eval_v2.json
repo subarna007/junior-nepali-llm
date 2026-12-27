@@ -1,0 +1,68 @@
+{
+ "note": "Junior v2 (final run, notebook Version 3). Auto scores = keyword match; A: 8 seen facts, B: 10 reworded, C: 12 unseen, E: 5 out-of-scope (abstention).",
+ "retrieval_hit_at_3": {
+  "A": "8/8",
+  "B": "10/10",
+  "C": "6/12"
+ },
+ "news_loss": {
+  "junior_v1": 4.7238,
+  "junior_v2": 3.0554,
+  "base_model": 3.1143
+ },
+ "fertility_tokens_per_word": {
+  "junior": 1.2645,
+  "qwen2.5": 6.2883
+ },
+ "auto_scores": {
+  "junior_v1": {
+   "A": "8/8",
+   "B": "5/10",
+   "C": "1/12",
+   "E": "1/5"
+  },
+  "junior_v2": {
+   "A": "8/8",
+   "B": "8/10",
+   "C": "2/12",
+   "E": "5/5"
+  },
+  "junior_v2_rag": {
+   "A": "6/8",
+   "B": "7/10",
+   "C": "2/12",
+   "E": "3/5"
+  },
+  "junior_v2_rag_fallback": {
+   "A": "7/8",
+   "B": "9/10",
+   "C": "4/12",
+   "E": "3/5"
+  },
+  "junior_v2sub_rag": {
+   "A": "5/8",
+   "B": "5/10",
+   "C": "4/12",
+   "E": "4/5"
+  },
+  "qwen_base": {
+   "A": "0/8",
+   "B": "0/10",
+   "C": "0/12",
+   "E": "0/5"
+  },
+  "qwen_base_rag": {
+   "A": "6/8",
+   "B": "5/10",
+   "C": "3/12",
+   "E": "0/5"
+  },
+  "qwen_lora_rag": {
+   "A": "7/8",
+   "B": "9/10",
+   "C": "3/12",
+   "E": "3/5"
+  }
+ },
+ "deployed": "junior_v2 answering from memory; retrieved passages shown as related sources"
+}

@@ -45,13 +45,23 @@ def get_args():
     ap.add_argument("--eval_every", type=int, default=250)
     ap.add_argument("--compile", type=int, default=int(os.environ.get("COMPILE", 1)))
     ap.add_argument("--max_steps", type=int, default=0, help="debug: stop after N steps")
+    # v2 fine-tuning options (mode sft)
+    ap.add_argument("--train_npz", default=None, help="fine-tuning data (default data/sft_train.npz)")
+    ap.add_argument("--val_npz", default=None)
+    ap.add_argument("--init", default=None, help="weights to start from (default ckpt/base_model.pt)")
+    ap.add_argument("--tag", default="sft", help="name for checkpoints, logs and the done marker")
+    ap.add_argument("--out_name", default="chat_model.pt")
+    ap.add_argument("--mix_bin", default=None, help="pretraining tokens to mix in")
+    ap.add_argument("--mix_every", type=int, default=0, help="use a pretraining batch every N steps")
+    ap.add_argument("--keep_best", type=int, default=0, help="save the checkpoint with the lowest val loss")
+    ap.add_argument("--warmup", type=int, default=100)
     return ap.parse_args()
 
 
 # ------------------------------------------------------------------ data
 class PretrainData:
-    def __init__(self, block, micro_bs, device, seed):
-        self.train = np.memmap(os.path.join(DATA, "train.bin"), dtype=np.uint16, mode="r")
+    def __init__(self, block, micro_bs, device, seed, train_path=None):
+        self.train = np.memmap(train_path or os.path.join(DATA, "train.bin"), dtype=np.uint16, mode="r")
         self.val = np.memmap(os.path.join(DATA, "val.bin"), dtype=np.uint16, mode="r")
         self.block, self.bs, self.device = block, micro_bs, device
         self.rng = np.random.default_rng(seed)
@@ -136,7 +146,8 @@ def main():
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     master = rank == 0
     os.makedirs(CKPT, exist_ok=True)
-    logf = os.path.join(WORK, f"log_{args.mode}.txt")
+    tag = args.tag if args.mode == "sft" else "pretrain"
+    logf = os.path.join(WORK, f"log_{tag}.txt")
     torch.manual_seed(1337 + rank)
     torch.backends.cuda.matmul.allow_tf32 = True
 
@@ -150,9 +161,10 @@ def main():
         scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
     model = GPT(cfg).to(device)
-    ck_path = os.path.join(CKPT, f"{args.mode}_last.pt")
+    ck_path = os.path.join(CKPT, f"{tag}_last.pt")
     resume = torch.load(ck_path, map_location="cpu", weights_only=False) if os.path.exists(ck_path) else None
 
+    mix = None
     if args.mode == "pretrain":
         peak = args.lr or 6e-4
         accum = max(1, args.tokens_per_step // (args.micro_bs * cfg.block_size * world))
@@ -161,19 +173,23 @@ def main():
         warmup = min(300, total_steps // 10)
         data = PretrainData(cfg.block_size, args.micro_bs, device, seed=rank + int(time.time()))
     else:
-        base = torch.load(os.path.join(CKPT, "base_model.pt"), map_location="cpu", weights_only=False)
+        base = torch.load(args.init or os.path.join(CKPT, "base_model.pt"), map_location="cpu", weights_only=False)
         if resume is None:
-            model.load_state_dict(base["model"])
+            model.load_state_dict({k: v.float() for k, v in base["model"].items()})
         peak = args.lr or 1e-4
         sft_bs = args.sft_bs // world
-        data = SFTData(os.path.join(DATA, "sft_train.npz"), sft_bs, device, seed=rank + int(time.time()),
+        data = SFTData(args.train_npz or os.path.join(DATA, "sft_train.npz"), sft_bs, device, seed=rank + int(time.time()),
                        pad_id=meta["special"]["<|pad|>"], max_len=cfg.block_size)
-        val_data = SFTData(os.path.join(DATA, "sft_val.npz"), sft_bs, device, seed=0,
+        val_data = SFTData(args.val_npz or os.path.join(DATA, "sft_val.npz"), sft_bs, device, seed=0,
                            pad_id=meta["special"]["<|pad|>"], max_len=cfg.block_size)
+        mix = None
+        if args.mix_bin and args.mix_every:
+            mix = PretrainData(min(512, cfg.block_size), sft_bs, device, seed=rank + 99, train_path=args.mix_bin)
         accum = 1
         tokens_per_step = None
-        total_steps = max(10, int(args.sft_epochs * data.n / (sft_bs * world)))
-        warmup = min(100, total_steps // 10)
+        sft_steps = int(args.sft_epochs * data.n / (sft_bs * world))
+        total_steps = max(10, sft_steps + (sft_steps // (args.mix_every - 1) if mix else 0))
+        warmup = min(args.warmup, total_steps // 10)
 
     opt = model.configure_optimizer(peak, weight_decay=0.1 if args.mode == "pretrain" else 0.0)
     step = 0
@@ -187,7 +203,7 @@ def main():
             log(f"resumed {args.mode} from step {step}", logf)
 
     if master:
-        log(f"[{args.mode}] params={model.num_params()/1e6:.1f}M world={world} device={device} "
+        log(f"[{tag}] params={model.num_params()/1e6:.1f}M world={world} device={device} "
             f"accum={accum} tokens/step={tokens_per_step} total_steps={total_steps} peak_lr={peak}", logf)
 
     raw = model
@@ -242,6 +258,8 @@ def main():
     model.train()
     last_save, t_last, tok_count = time.time(), time.time(), 0
     finished = False
+    best_val = float("inf")
+    best_path = os.path.join(CKPT, f"{tag}_best.pt")
     while True:
         if step >= total_steps:
             finished = True
@@ -256,8 +274,9 @@ def main():
         for g in opt.param_groups:
             g["lr"] = lr
         loss_acc = 0.0
+        use_mix = mix is not None and args.mix_every and step % args.mix_every == args.mix_every - 1
         for micro in range(accum):
-            x, y, m = data.batch()
+            x, y, m = mix.batch() if use_mix else data.batch()
             sync = (not ddp) or micro == accum - 1
             ctx = nullcontext() if sync else model.no_sync()
             with ctx:
@@ -287,6 +306,11 @@ def main():
             v = evaluate()
             if master:
                 log(f"  eval step {step}: val_loss {v:.4f} (ppl {math.exp(min(v, 20)):.1f})", logf)
+                if args.keep_best and v < best_val:
+                    best_val = v
+                    save_atomic({"model": {k: t.detach().half() for k, t in raw.state_dict().items()},
+                                 "config": cfg.to_dict(), "step": step, "val_loss": v}, best_path)
+                    log(f"  new best at step {step}", logf)
         if master and time.time() - last_save > args.save_every_min * 60:
             checkpoint()
             last_save = time.time()
@@ -294,12 +318,21 @@ def main():
     checkpoint()
     v = evaluate()
     if master:
-        log(f"[{args.mode}] stopped at step {step}/{total_steps}, val_loss {v:.4f}, finished={finished}", logf)
-        if finished:
-            out = "base_model.pt" if args.mode == "pretrain" else "chat_model.pt"
-            save_atomic({"model": raw.state_dict(), "config": cfg.to_dict(), "step": step, "val_loss": v},
-                        os.path.join(CKPT, out))
-            mark_done(args.mode, {"step": step, "val_loss": v})
+        log(f"[{tag}] stopped at step {step}/{total_steps}, val_loss {v:.4f}, finished={finished}", logf)
+        # a fine-tuning run cut short by the deadline still delivers its best checkpoint
+        early_ok = args.mode == "sft" and args.keep_best and os.path.exists(best_path)
+        if finished or early_ok:
+            out = "base_model.pt" if args.mode == "pretrain" else args.out_name
+            if args.mode == "sft" and args.keep_best and os.path.exists(best_path) and best_val <= v:
+                ck = torch.load(best_path, map_location="cpu", weights_only=False)
+                save_atomic(ck, os.path.join(CKPT, out))
+                log(f"[{tag}] kept best checkpoint from step {ck['step']} (val {ck['val_loss']:.4f}) over final {v:.4f}", logf)
+                v = ck["val_loss"]
+            else:
+                save_atomic({"model": raw.state_dict(), "config": cfg.to_dict(), "step": step, "val_loss": v},
+                            os.path.join(CKPT, out))
+            mark_done(tag, {"step": step, "val_loss": v, "best_val": best_val if args.keep_best else None,
+                            "finished": finished})
             os.remove(ck_path)  # optimizer state no longer needed
     if ddp:
         dist.barrier()
