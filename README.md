@@ -45,7 +45,7 @@ v2 keeps the same pretrained model and redoes only the fine-tuning: **one epoch*
 
 - **No more forgetting:** loss on held-out news 3.06 (v1: 4.79; pretrained: 3.11).
 - **More honest:** refuses all five out-of-scope questions ("I don't have current information...").
-- **Retrieval:** a 110M model reads passages less reliably than it recalls facts, so the website answers from memory and shows the top BM25 matches under each answer as *related sources to check*. Qwen reads passages better but needs 6.3 tokens per Nepali word against Junior's 1.26.
+- **Retrieval:** a 110M model reads passages less reliably than it recalls facts, so the website answers from memory and shows matching facts from the hand-written knowledge base under each answer. News passages used in the experiments are not included here because they belong to their publishers. Qwen reads passages better but needs 6.3 tokens per Nepali word against Junior's 1.26.
 
 All answers: [`results/v2/answers_v2.jsonl`](results/v2/answers_v2.jsonl); scores: [`results/v2/eval_v2.json`](results/v2/eval_v2.json).
 
